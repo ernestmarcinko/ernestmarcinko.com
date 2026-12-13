@@ -124,4 +124,5 @@ app.get('/robots.txt', function (req, res) {
 	});
 });
 
-app.listen(8081);
+// loopback only: Apache proxies to localhost:8081 on both boxes
+app.listen(8081, '127.0.0.1');
