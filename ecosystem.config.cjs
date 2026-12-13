@@ -4,6 +4,7 @@ module.exports = {
         name: "www-ernestmarcinko",
         script: "./server.js",
         max_memory_restart: "120M",
+        ignore_watch: ['node_modules', '*.log', 'logs'],
   
         // Logging
         out_file: "./out.log",
