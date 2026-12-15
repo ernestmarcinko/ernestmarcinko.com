@@ -56,7 +56,7 @@ jobs:
           echo "target=$TARGET" >>"$GITHUB_OUTPUT"
           echo "Deploy target: $TARGET"
 
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v4
 
       # The upload set in one folder: the checkout without the SFTP step's ignore list (the same patterns) and without
       # aicookieclicker/, which cookieclicker's own deploy writes. Then .deployed-commit and .deployed-manifest in it.
@@ -66,7 +66,7 @@ jobs:
           set -euo pipefail
           commit=$(git rev-parse HEAD)
           rsync -a --exclude=/server1b-stage \
-            --exclude='*.git' --exclude=.github --exclude=.github/ --exclude=.gitignore --exclude=.gitattribbutes \
+            --exclude='*.git' --exclude=.github --exclude=.github/ --exclude=.gitignore --exclude=.gitattributes \
             --exclude=README.md --exclude=aicookieclicker \
             ./ server1b-stage/
           bash .github/server1b/deployed-manifest.sh server1b-stage "$commit" "$RUNNER_TEMP/deployed"
@@ -81,6 +81,7 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+      # package-lock.json is for the new box's npm ci only; the old box has its own, owned by root.
       - name: SFTP Upload
         if: steps.target.outputs.target == 'old'
         # You may pin to the exact commit or the version.
@@ -100,9 +101,10 @@ jobs:
             .github
             .github/
             .gitignore
-            .gitattribbutes
+            .gitattributes
             README.md  
             aicookieclicker
+            package-lock.json
 
       # The new box: the same staged folder over rsync, the host key pinned from NEW_KNOWN_HOSTS. No --delete, as the
       # SFTP step never deletes: the site root keeps its own files, and aicookieclicker/ is excluded, so never touched.
@@ -125,6 +127,16 @@ jobs:
           ssh_cmd="ssh -i '$ssh_dir/key' -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=30 -o StrictHostKeyChecking=yes"
           ssh_cmd+=" -o UserKnownHostsFile='$ssh_dir/known_hosts' -o GlobalKnownHostsFile=/dev/null -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
           rsync -rz --checksum --stats -e "$ssh_cmd" \
-            --exclude='*.git' --exclude=.github --exclude=.github/ --exclude=.gitignore --exclude=.gitattribbutes \
+            --exclude='*.git' --exclude=.github --exclude=.github/ --exclude=.gitignore --exclude=.gitattributes \
             --exclude=README.md --exclude=aicookieclicker \
             server1b-stage/ "$NEW_USER@$NEW_ADDRESS:${NEW_PATH%/}/"
+          # The runtime packages, from the lockfile, then the app. No install script runs: none of them needs one.
+          path_q=$(printf '%q' "${NEW_PATH%/}")
+          ssh -i "$ssh_dir/key" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=30 -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$ssh_dir/known_hosts" -o GlobalKnownHostsFile=/dev/null \
+            -o ServerAliveInterval=15 -o ServerAliveCountMax=4 "$NEW_USER@$NEW_ADDRESS" \
+            "set -e
+             cd $path_q
+             npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+             pm2 reload www-ernestmarcinko --update-env || pm2 start ecosystem.config.cjs --env production
+             pm2 save"
