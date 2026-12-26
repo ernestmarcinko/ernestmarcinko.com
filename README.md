@@ -61,7 +61,7 @@ npm run start:prod
 
 ## Developer Notes
 - Don't forget to remove/replace the Google Tag Manager tracking code from **views/parts/head.ejs**
-- There is a workflow in **.github/workflows/main.yml** to upload the code via SFTP to the production server on push/PR, you may want to remove that too.
+- There is a workflow in **.github/workflows/main.yml** that uploads the code over rsync to the production server on every push to **main**, with the secrets of the `server1b` environment; you may want to remove that too.
 
 ## Requirements
 [Node.js](https://nodejs.org/en) server & [npm](https://www.npmjs.com/) package manager.
