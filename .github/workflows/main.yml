@@ -1,75 +1,62 @@
+# Deploy to server1b on every push to main, and on demand. Two jobs. `build` stages the checkout with its deploy manifest
+# and hands the folder on as an artifact. It never sees a deploy secret. `deploy` runs on a fresh runner with the
+# secrets and none of the repo's code but the manifest writer: it proves the folder against its own manifest before
+# any key is written, then sends it to the server.
+#
+# Secrets of the `server1b` environment (Settings -> Environments -> server1b), which only the default branch can use;
+# read only by `deploy`:
+#   NEW_KEY          the private SSH key of the deploy user (its public half in that user's authorized_keys)
+#   NEW_ADDRESS      the server's address
+#   NEW_USER         the user the deploy logs in as
+#   NEW_PATH         the site's folder, ending in /ernestmarcinko.com (the upload writes there)
+#   NEW_KNOWN_HOSTS  the server's known_hosts line, for the NEW_ADDRESS value
 name: upload to prod
+
 on:
   push:
     branches: [ 'main' ]
-  
   workflow_dispatch:
-    inputs:
-      target:
-        description: 'Deploy target: new (server1b) is the only one. Empty: new.'
-        required: false
-        default: ''
-        type: string
+
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-      
+      contents: read
+    outputs:
+      commit: ${{ steps.stage.outputs.commit }}
+
     steps:
-      # A deploy runs only from the default branch, and only to new (server1b): server1 is retired (wpdreams/hq#122).
-      # The target needs its NEW_* secrets: this step reads only whether each is set.
-      - name: Check the branch and pick the deploy target
-        id: target
+      # A deploy runs only from the default branch: a manual run started on another branch is refused here.
+      - name: Refuse a run from another branch
         env:
+          RUN_REF: ${{ github.ref }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          TARGET: ${{ inputs.target || vars.DEPLOY_TARGET || 'new' }}
-          HAVE_NEW_ADDRESS: ${{ secrets.NEW_ADDRESS != '' }}
-          HAVE_NEW_USER: ${{ secrets.NEW_USER != '' }}
-          HAVE_NEW_KEY: ${{ secrets.NEW_KEY != '' }}
-          HAVE_NEW_PATH: ${{ secrets.NEW_PATH != '' }}
-          HAVE_NEW_KNOWN_HOSTS: ${{ secrets.NEW_KNOWN_HOSTS != '' }}
         run: |
-          if [ -z "$DEFAULT_BRANCH" ] || [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
-            echo "::error::A deploy runs only from the default branch ($DEFAULT_BRANCH); this run is on $GITHUB_REF"
+          if [ -z "$DEFAULT_BRANCH" ] || [ "$RUN_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+            printf '::error::Deploys run only from the default branch (refs/heads/%s), not from %q\n' "$DEFAULT_BRANCH" "$RUN_REF"
             exit 1
           fi
-          case "$TARGET" in
-            new) ;;
-            *)
-              echo "::error::The deploy target must be new (the target input, else the DEPLOY_TARGET variable, else new)"
-              exit 1
-              ;;
-          esac
-          if [ "$TARGET" = new ]; then
-            missing=''
-            for name in NEW_ADDRESS NEW_USER NEW_KEY NEW_PATH NEW_KNOWN_HOSTS; do
-              have=HAVE_$name
-              [ "${!have}" = true ] || missing+=" $name"
-            done
-            if [ -n "$missing" ]; then
-              echo "::error::The new target needs these secrets, which are not set:$missing"
-              exit 1
-            fi
-          fi
-          echo "target=$TARGET" >>"$GITHUB_OUTPUT"
-          echo "Deploy target: $TARGET"
 
+      # persist-credentials: false keeps the job token out of .git/config, where the repo's scripts could read it.
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
-      # The upload set in one folder: the checkout without the SFTP step's ignore list (the same patterns) and without
+      # The upload set in one folder: the checkout without the files the upload leaves out (the same patterns), so without
       # aicookieclicker/, which cookieclicker's own deploy writes. Then .deployed-commit and .deployed-manifest in it.
       - name: Stage the upload and write the deploy manifest
         id: stage
         run: |
           set -euo pipefail
           commit=$(git rev-parse HEAD)
-          rsync -a --exclude=/server1b-stage \
+          rsync -a \
             --exclude='*.git' --exclude=.github --exclude=.github/ --exclude=.gitignore --exclude=.gitattributes \
             --exclude=README.md --exclude=aicookieclicker \
-            ./ server1b-stage/
-          bash .github/server1b/deployed-manifest.sh server1b-stage "$commit" "$RUNNER_TEMP/deployed"
+            ./ "$RUNNER_TEMP/upload/"
+          bash .github/server1b/deployed-manifest.sh "$RUNNER_TEMP/upload" "$commit" "$RUNNER_TEMP/deployed"
           echo "commit=$commit" >>"$GITHUB_OUTPUT"
 
       - name: Keep the deploy manifest
@@ -81,9 +68,135 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-      # The new box: the same staged folder over rsync, the host key pinned from NEW_KNOWN_HOSTS. No --delete, as the
-      # SFTP step never deletes: the site root keeps its own files, and aicookieclicker/ is excluded, so never touched.
-      - name: Upload to the new box
+      # The staged folder itself, for `deploy`. include-hidden-files: v4 drops dotfiles by default, and .deployed-commit
+      # and .deployed-manifest must travel. A day is enough: `deploy` runs next. After a day a re-run of `deploy` alone
+      # stops at the download, so re-run all jobs.
+      - name: Hand the staged upload to the deploy job
+        uses: actions/upload-artifact@v4
+        with:
+          name: staged-${{ steps.stage.outputs.commit }}
+          path: ${{ runner.temp }}/upload
+          include-hidden-files: true
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: server1b
+    permissions:
+      contents: read
+
+    steps:
+      # The commit `build` staged, before it names the artifact and goes to the writer.
+      - name: Check the build's commit
+        env:
+          COMMIT: ${{ needs.build.outputs.commit }}
+        run: |
+          if ! [[ $COMMIT =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::The build job did not hand on a commit sha"
+            exit 1
+          fi
+
+      # The writer only, from this workflow's own commit: nothing else of the repo is checked out or run here.
+      # Fetched before the download, so nothing the download writes can stand in for it.
+      - name: Fetch the manifest writer
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: server1b-writer
+          sparse-checkout: |
+            .github/server1b/deployed-manifest.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      # The writer's bytes, out of git and into $RUNNER_TEMP before the download, their sha256 kept as a step output
+      # (held by the runner, not on disk). The byte check runs this copy only while it still has that sha256, so
+      # nothing depends on download-artifact keeping what it extracts inside its path.
+      - name: Keep the writer
+        id: writer
+        run: |
+          set -euo pipefail
+          git -C server1b-writer cat-file blob "$GITHUB_SHA:.github/server1b/deployed-manifest.sh" >"$RUNNER_TEMP/server1b-writer.sh"
+          sum=$(sha256sum <"$RUNNER_TEMP/server1b-writer.sh" | cut -c1-64)
+          echo "sha256=$sum" >>"$GITHUB_OUTPUT"
+
+      # The artifact round trip drops empty folders and every file mode (files come back 644, folders 755). Neither
+      # matters: the manifest lists files only, and the upload below keeps no modes (no -p).
+      - name: Download the staged upload
+        uses: actions/download-artifact@v4
+        with:
+          name: staged-${{ needs.build.outputs.commit }}
+          path: ${{ runner.temp }}/server1b-stage
+
+      # The download, proven before any key is written or ssh runs: the writer kept above (refused if its sha256 changed
+      # since), run again on a copy without its two files, must write the same .deployed-commit and .deployed-manifest
+      # byte for byte. A changed byte, an extra file or a missing one makes the manifests differ.
+      - name: Check the download against its manifest
+        env:
+          COMMIT: ${{ needs.build.outputs.commit }}
+          WRITER_SHA256: ${{ steps.writer.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/server1b-stage"
+          check="$RUNNER_TEMP/server1b-check"
+          writer="$RUNNER_TEMP/server1b-writer.sh"
+          if ! [[ $WRITER_SHA256 =~ ^[0-9a-f]{64}$ ]] || [ "$(sha256sum <"$writer" | cut -c1-64)" != "$WRITER_SHA256" ]; then
+            echo "::error::The manifest writer changed after it was fetched: refusing to run it"
+            exit 1
+          fi
+          for f in .deployed-commit .deployed-manifest; do
+            if [ ! -f "$stage/$f" ] || [ -L "$stage/$f" ]; then
+              echo "::error::The staged upload has no $f: refusing to deploy it"
+              exit 1
+            fi
+          done
+          mkdir "$check"
+          cp -R -- "$stage/." "$check/"
+          rm -f -- "${check:?}/.deployed-commit" "${check:?}/.deployed-manifest"
+          if ! bash "$writer" "$check" "$COMMIT" "$RUNNER_TEMP/server1b-check-art"; then
+            echo "::error::The staged upload holds what the server could not verify: refusing to deploy it"
+            exit 1
+          fi
+          for f in .deployed-commit .deployed-manifest; do
+            if ! cmp -s -- "$stage/$f" "$check/$f"; then
+              echo "::error::The staged upload does not match its own $f (a file changed, added or removed since the build): refusing to deploy it"
+              exit 1
+            fi
+          done
+          echo "The staged upload matches its manifest"
+
+      # Every secret the deploy needs: one line names each one that is not set. The path guard keeps the upload
+      # out of any folder but the site's.
+      - name: Check the secrets and the upload path
+        env:
+          NEW_KEY: ${{ secrets.NEW_KEY }}
+          NEW_ADDRESS: ${{ secrets.NEW_ADDRESS }}
+          NEW_USER: ${{ secrets.NEW_USER }}
+          NEW_PATH: ${{ secrets.NEW_PATH }}
+          NEW_KNOWN_HOSTS: ${{ secrets.NEW_KNOWN_HOSTS }}
+        run: |
+          missing=()
+          for name in NEW_KEY NEW_ADDRESS NEW_USER NEW_PATH NEW_KNOWN_HOSTS; do
+            if [ -z "${!name:-}" ]; then missing+=("$name"); fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Secrets not set: ${missing[*]}"
+            exit 1
+          fi
+          path=${NEW_PATH%/}
+          case "$path" in
+            /*/ernestmarcinko.com) ;;
+            *) echo "::error::NEW_PATH must be an absolute path ending in /ernestmarcinko.com: the upload writes there"; exit 1 ;;
+          esac
+          case "$path/" in
+            */./* | */../* | *//*) echo "::error::NEW_PATH must not hold a . or .. segment or an empty one"; exit 1 ;;
+          esac
+
+      # The proven folder over rsync, the host key pinned from NEW_KNOWN_HOSTS. No --delete: the
+      # site root keeps its own files, and aicookieclicker/ is excluded, so never touched.
+      - name: Upload to server1b
         env:
           NEW_ADDRESS: ${{ secrets.NEW_ADDRESS }}
           NEW_USER: ${{ secrets.NEW_USER }}
@@ -103,7 +216,7 @@ jobs:
           rsync -rz --checksum --stats -e "$ssh_cmd" \
             --exclude='*.git' --exclude=.github --exclude=.github/ --exclude=.gitignore --exclude=.gitattributes \
             --exclude=README.md --exclude=aicookieclicker \
-            server1b-stage/ "$NEW_USER@$NEW_ADDRESS:${NEW_PATH%/}/"
+            "$RUNNER_TEMP/server1b-stage/" "$NEW_USER@$NEW_ADDRESS:${NEW_PATH%/}/"
           # The runtime packages, from the lockfile, then the app. No install script runs: none of them needs one.
           path_q=$(printf '%q' "${NEW_PATH%/}")
           ssh -i "$ssh_dir/key" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=30 -o StrictHostKeyChecking=yes \
