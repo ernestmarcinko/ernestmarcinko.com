@@ -17,6 +17,11 @@ on:
     branches: [ 'main' ]
   workflow_dispatch:
 
+# One deploy at a time, both jobs: a second run waits for the running one, so an older commit can't finish last and stay live.
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
 permissions:
   contents: read
 
