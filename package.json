@@ -6,12 +6,12 @@
   "main": "server.js",
   "type": "module",
   "scripts": {
-    "build": "webpack --mode=production --node-env=production",
+    "build": "webpack --mode=production --config-node-env=production",
     "test": "echo \"Error: no test specified\" && exit 1",
     "start:prod": "pm2 start ecosystem.config.cjs --env production",
     "start:dev": "nodemon",
     "build:dev": "webpack --mode=development",
-    "build:prod": "webpack --mode=production --node-env=production"
+    "build:prod": "webpack --mode=production --config-node-env=production"
   },
   "author": "Ernest Marcinko",
   "license": "ISC",
@@ -24,18 +24,17 @@
   },
   "devDependencies": {
     "@anag0/typewriter": "github:anag0/typewriter",
-    "copy-webpack-plugin": "^11.0.0",
-    "cssnano": "^6.0.1",
+    "copy-webpack-plugin": "^14.0.0",
+    "cssnano": "^10.3.0",
     "esc": "^0.0.3",
     "flappybird-ts": "^0.1.2",
     "htmx.org": "^1.9.6",
     "htmx-serverless": "^0.1.5",
-    "nodemon": "^2.0.22",
+    "nodemon": "^3.1.15",
     "postcss": "^8.4.23",
     "webpack": "^5.84.0",
-    "webpack-cli": "^5.1.1",
-    "webpack-dev-server": "^4.15.0",
-    "workbox-webpack-plugin": "^6.5.4"
+    "webpack-cli": "^8.0.0",
+    "webpack-dev-server": "^6.4.1"
   },
   "dependencies": {
     "ejs": "^7.0.2",
