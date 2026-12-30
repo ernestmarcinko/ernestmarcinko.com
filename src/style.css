@@ -140,7 +140,7 @@ section.htmx-serverless button {
 .projects .project {
     min-width: var(--project-min-width);
     max-width: calc(
-        100% / var(--project-columns) -  (var(--project-columns)-1) * var(--project-gap) / var(--project-columns) 
+        100% / var(--project-columns) -  (var(--project-columns) - 1) * var(--project-gap) / var(--project-columns) 
     );
     width: 100%;
     padding: 8px 24px;

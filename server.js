@@ -35,24 +35,9 @@ app.get('/typewriter', function (req, res) {
 	});
 });
 
+// The MKBHD Panels page is gone (Google removed the file behind it): old links go to the home page.
 app.get('/mkbhd-panels', function (req, res) {
-	fetch("https://storage.googleapis.com/panels-api/data/20240916/media-1a-i-p~s"
-	).then(r => r.json()).then((r) => {
-		const images = [];
-		Object.values(r.data).forEach((v)=>{
-			if (v.dhd) {
-				images.push(v.dhd);
-			}
-		});
-		const att = {
-			title: 'All MKBHD Panels images in HD',
-			description: 'These are all images from MKBHD\'s Panels app in HD resolution.',
-			images: images
-		};
-		res.render('pages/mkbhd-panels', {
-			att: att,
-		});
-	});
+	res.redirect(301, '/');
 });
 
 app.get('/htmx-serverless', function (req, res) {
